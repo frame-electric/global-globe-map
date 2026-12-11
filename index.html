@@ -232,6 +232,8 @@
     font-size: 9px; letter-spacing: 0.02em; opacity: 0.28; pointer-events: none;
   }
   body.wallpaper .maplibregl-canvas { pointer-events: none; }
+  body.wallpaper.wallpaper-interactive { cursor: default; }
+  body.wallpaper.wallpaper-interactive .maplibregl-canvas { pointer-events: auto; }
 
   /* ---------- 底部信息 ---------- */
   .readout {
@@ -443,17 +445,23 @@
 
     map.touchZoomRotate.disableRotation();
 
-    // 壁纸模式：?wallpaper=1 隐藏所有界面、禁用交互，只保留地球本身
-    const wallpaperMode = new URLSearchParams(location.search).has('wallpaper');
+    // 壁纸模式：?wallpaper=1 隐藏所有界面；再加 &interactive=1 保留拖拽/缩放/点击
+    const urlParams = new URLSearchParams(location.search);
+    const wallpaperMode = urlParams.has('wallpaper');
+    const wallpaperInteractive = wallpaperMode && urlParams.get('interactive') === '1';
     if (wallpaperMode) {
       document.body.classList.add('wallpaper');
-      map.dragPan.disable();
-      map.scrollZoom.disable();
-      map.boxZoom.disable();
-      map.doubleClickZoom.disable();
-      map.dragRotate.disable();
-      map.keyboard.disable();
-      map.touchZoomRotate.disable();
+      if (wallpaperInteractive) {
+        document.body.classList.add('wallpaper-interactive');
+      } else {
+        map.dragPan.disable();
+        map.scrollZoom.disable();
+        map.boxZoom.disable();
+        map.doubleClickZoom.disable();
+        map.dragRotate.disable();
+        map.keyboard.disable();
+        map.touchZoomRotate.disable();
+      }
     }
 
     function showLoadError(message) {
@@ -881,7 +889,7 @@
       interacting = true;
       clearTimeout(wheelIdleTimer);
     }
-    function endInteract(delay = 2600) {
+    function endInteract(delay = wallpaperInteractive ? 9000 : 2600) {
       interacting = false;
       spinHoldUntil = performance.now() + delay;
     }
@@ -911,7 +919,7 @@
       requestAnimationFrame(spinLoop);
       if (document.hidden) return;
       if (!autoRotate || !styleReady) return;
-      if (!wallpaperMode) {
+      if (!wallpaperMode || wallpaperInteractive) {
         if (interacting) return;
         if (now < spinHoldUntil) return;
         if (map.isMoving()) return;
