@@ -277,6 +277,7 @@
     <strong>指针坐标</strong>
     <div class="coord" id="coord">— &nbsp;—</div>
     <div class="clock" id="clock">—</div>
+    <div class="clock" id="solarTime">地方太阳时 —</div>
   </div>
 
   <div class="hint">拖拽旋转地球 · 滚轮缩放 · 放大查看街道</div>
@@ -799,12 +800,18 @@
     requestAnimationFrame(spinLoop);
 
     // ---------- 指针坐标 ----------
+    let pointerLon = null;
+
     map.on('mousemove', (e) => {
       const { lat, lng } = e.lngLat;
       coordEl.innerHTML = formatLat(lat) + ' &nbsp; ' + formatLon(lng);
+      pointerLon = normalizeLon(lng);
+      updateSolarTime();
     });
     map.on('mouseout', () => {
       coordEl.innerHTML = '— &nbsp;—';
+      pointerLon = null;
+      updateSolarTime();
     });
 
     function formatLat(lat) {
@@ -816,6 +823,7 @@
 
     // ---------- 时钟 ----------
     const clockEl = document.getElementById('clock');
+    const solarEl = document.getElementById('solarTime');
     const pad2 = (n) => String(n).padStart(2, '0');
 
     function updateClock() {
@@ -825,9 +833,29 @@
       const utc = `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
       clockEl.textContent = `本地 ${local} · UTC ${utc}`;
     }
+
+    // 指针所指经度的地方太阳时：UTC + 经度 × 4 分钟
+    function updateSolarTime() {
+      if (pointerLon === null) {
+        solarEl.textContent = '地方太阳时 —';
+        return;
+      }
+      const d = new Date();
+      const utcSec = d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
+      let t = (utcSec + pointerLon * 240) % 86400;
+      if (t < 0) t += 86400;
+      const hh = pad2(Math.floor(t / 3600));
+      const mm = pad2(Math.floor((t % 3600) / 60));
+      const ss = pad2(Math.floor(t % 60));
+      solarEl.textContent = `地方太阳时 ${hh}:${mm}:${ss}`;
+    }
+
     updateClock();
+    updateSolarTime();
     setInterval(() => {
-      if (!document.hidden) updateClock();
+      if (document.hidden) return;
+      updateClock();
+      updateSolarTime();
     }, 1000);
 
     // ---------- 城市列表 ----------
