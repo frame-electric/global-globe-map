@@ -169,6 +169,51 @@
   }
   .reset:hover { background: rgba(73, 166, 255, 0.2); }
 
+  /* ---------- 国家高亮 ---------- */
+  .country-pop {
+    position: fixed; z-index: 30; right: 302px; bottom: 108px; width: 268px;
+    background: rgba(10, 22, 38, 0.97);
+    border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+    padding: 10px 10px 8px;
+  }
+  .country-pop[hidden] { display: none; }
+  .country-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 2px 4px 8px; font-size: 12.5px; color: #d7e7fa; letter-spacing: 0.08em;
+  }
+  .pop-close {
+    background: none; border: none; color: #8ba0b8; font-size: 16px;
+    line-height: 1; cursor: pointer; padding: 2px 4px;
+  }
+  .country-search {
+    width: 100%; box-sizing: border-box;
+    background: rgba(8, 18, 32, 0.9); border: 1px solid var(--line);
+    border-radius: 9px; color: var(--text); font-family: inherit;
+    font-size: 12px; padding: 7px 10px; outline: none;
+  }
+  .country-search::placeholder { color: #63758d; }
+  .country-list { margin-top: 8px; max-height: 300px; overflow-y: auto; }
+  .country-list::-webkit-scrollbar { width: 5px; }
+  .country-list::-webkit-scrollbar-thumb { background: rgba(120, 180, 255, 0.22); border-radius: 99px; }
+  .country-item {
+    display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+    border-radius: 8px; font-size: 12px; color: var(--text); cursor: pointer;
+  }
+  .country-item:hover { background: rgba(73, 166, 255, 0.12); }
+  .country-item input { accent-color: #49a6ff; cursor: pointer; }
+  .country-item .iso { margin-left: auto; font-size: 10px; color: #63758d; }
+  .country-note { padding: 16px 10px; font-size: 11.5px; color: #6c7f96; text-align: center; }
+  .country-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);
+    font-size: 11px; color: var(--muted);
+  }
+  .country-foot button {
+    background: none; border: none; color: #9fd0ff; font-family: inherit;
+    font-size: 11px; cursor: pointer; padding: 2px;
+  }
+
   /* ---------- 底部信息 ---------- */
   .readout {
     position: fixed; z-index: 10; left: 24px; bottom: 40px;
@@ -226,6 +271,12 @@
   .loader .err { display: none; margin-top: 12px; font-size: 12px; letter-spacing: 0.02em; color: #ff9f9f; }
 
   @media (max-width: 860px) {
+    .country-pop {
+      left: 12px; right: 12px; bottom: 76px; width: auto; max-height: 52vh;
+      display: flex; flex-direction: column;
+    }
+    .country-list { max-height: none; flex: 1; }
+
     .panel {
       top: auto; left: 12px; right: 12px; bottom: 12px; width: auto;
       max-height: 54vh;
@@ -284,11 +335,25 @@
       <label class="switch">地名标注<input type="checkbox" id="toggleLabels" checked /><span class="track"></span></label>
       <label class="switch">城市标记<input type="checkbox" id="toggleMarkers" checked /><span class="track"></span></label>
       <label class="switch">昼夜日照<input type="checkbox" id="toggleSun" checked /><span class="track"></span></label>
+      <button class="reset" id="countryBtn">高亮国家</button>
       <button class="reset" id="reset">重置视角</button>
     </div>
   </aside>
 
   <button class="panel-toggle" id="panelToggle">城市列表</button>
+
+  <div class="country-pop" id="countryPop" hidden>
+    <div class="country-head">
+      <span>高亮国家</span>
+      <button class="pop-close" id="countryClose" aria-label="关闭">×</button>
+    </div>
+    <input class="country-search" id="countrySearch" type="text" placeholder="搜索国家…" autocomplete="off" />
+    <div class="country-list" id="countryList"></div>
+    <div class="country-foot">
+      <span id="countryStatus">未加载</span>
+      <button id="countryClear">清空</button>
+    </div>
+  </div>
 
   <div class="readout" id="readout">
     <strong>指针坐标</strong>
@@ -439,8 +504,10 @@
 
       addGraticule();
       addSunLayers();
+      addCountryLayer();
       addCities();
       applyToggleStates();
+      if (selectedCountries.size) loadCountries();
     });
 
     function addGraticule() {
@@ -1118,6 +1185,190 @@
       schedulePlaceSearch(searchEl.value);
     });
     renderCityList();
+
+    // ---------- 国家高亮 ----------
+    const COUNTRIES_URL = 'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_110m_admin_0_countries.geojson';
+    const countryPop = document.getElementById('countryPop');
+    const countryBtn = document.getElementById('countryBtn');
+    const countrySearchEl = document.getElementById('countrySearch');
+    const countryListEl = document.getElementById('countryList');
+    const countryStatusEl = document.getElementById('countryStatus');
+
+    let countries = null;
+    let countriesLoading = false;
+    const selectedCountries = new Set();
+
+    let regionNames = null;
+    try {
+      regionNames = new Intl.DisplayNames(['zh'], { type: 'region' });
+    } catch (err) { /* 浏览器不支持时退回 NAME_ZH */ }
+
+    function countryLabel(p) {
+      if (regionNames && p.ISO_A2) {
+        try {
+          const short = regionNames.of(p.ISO_A2);
+          if (short && short !== p.ISO_A2) return short;
+        } catch (err) { /* 忽略无效代码 */ }
+      }
+      return p.NAME_ZH || p.NAME_EN || p.ISO_A2 || '未知';
+    }
+
+    try {
+      const savedCountries = JSON.parse(localStorage.getItem('terra.countries') || '[]');
+      if (Array.isArray(savedCountries)) savedCountries.forEach((code) => selectedCountries.add(code));
+    } catch (err) { /* 忽略本地存储异常 */ }
+
+    function saveCountries() {
+      try {
+        localStorage.setItem('terra.countries', JSON.stringify([...selectedCountries]));
+      } catch (err) { /* 忽略本地存储异常 */ }
+    }
+
+    function addCountryLayer() {
+      if (map.getSource('hl-country')) return;
+      map.addSource('hl-country', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      const before = map.getLayer('city-dot-1') ? 'city-dot-1' : undefined;
+      map.addLayer({
+        id: 'hl-country-fill',
+        type: 'fill',
+        source: 'hl-country',
+        paint: { 'fill-color': '#49a6ff', 'fill-opacity': 0.3, 'fill-antialias': false }
+      }, before);
+      map.addLayer({
+        id: 'hl-country-line',
+        type: 'line',
+        source: 'hl-country',
+        paint: { 'line-color': '#a9d4ff', 'line-width': 1.2, 'line-opacity': 0.85 }
+      }, before);
+    }
+
+    function refreshCountryHighlight() {
+      countryBtn.textContent = selectedCountries.size ? `高亮国家 · ${selectedCountries.size}` : '高亮国家';
+      const source = map.getSource('hl-country');
+      if (!source) return;
+      const features = (countries || []).filter((f) => selectedCountries.has(f.properties.ISO_A2));
+      source.setData({ type: 'FeatureCollection', features });
+    }
+
+    async function loadCountries() {
+      if (countries || countriesLoading) return;
+      countriesLoading = true;
+      countryStatusEl.textContent = '正在加载国家边界…';
+      try {
+        const res = await fetch(COUNTRIES_URL);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        countries = data.features || [];
+        countryStatusEl.textContent = `共 ${countries.length} 个国家 / 地区`;
+        refreshCountryHighlight();
+      } catch (err) {
+        countryStatusEl.textContent = '国家数据加载失败，请检查网络';
+      } finally {
+        countriesLoading = false;
+        renderCountryList(countrySearchEl.value);
+      }
+    }
+
+    function renderCountryList(filter = '') {
+      const kw = filter.trim().toLowerCase();
+      countryListEl.innerHTML = '';
+
+      if (!countries) {
+        const note = document.createElement('div');
+        note.className = 'country-note';
+        note.textContent = countriesLoading ? '正在加载…' : '打开面板后加载国家列表';
+        countryListEl.appendChild(note);
+        return;
+      }
+
+      const list = countries
+        .filter((f) => {
+          const p = f.properties;
+          if (!p.ISO_A2 || p.ISO_A2 === '-99') return false;
+          if (!kw) return true;
+          return countryLabel(p).toLowerCase().includes(kw)
+            || (p.NAME_ZH || '').toLowerCase().includes(kw)
+            || (p.NAME_EN || '').toLowerCase().includes(kw)
+            || (p.ISO_A2 || '').toLowerCase() === kw;
+        })
+        .sort((a, b) => countryLabel(a.properties).localeCompare(countryLabel(b.properties), 'zh'));
+
+      if (!list.length) {
+        const note = document.createElement('div');
+        note.className = 'country-note';
+        note.textContent = '未找到匹配的国家';
+        countryListEl.appendChild(note);
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const f of list) {
+        const p = f.properties;
+        const code = p.ISO_A2;
+
+        const row = document.createElement('label');
+        row.className = 'country-item';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selectedCountries.has(code);
+        cb.addEventListener('change', () => {
+          if (cb.checked) selectedCountries.add(code);
+          else selectedCountries.delete(code);
+          saveCountries();
+          refreshCountryHighlight();
+        });
+
+        const name = document.createElement('span');
+        name.textContent = countryLabel(p);
+
+        const iso = document.createElement('span');
+        iso.className = 'iso';
+        iso.textContent = code;
+
+        row.append(cb, name, iso);
+        frag.appendChild(row);
+      }
+      countryListEl.appendChild(frag);
+    }
+
+    countryBtn.addEventListener('click', () => {
+      const willOpen = countryPop.hidden;
+      countryPop.hidden = !willOpen;
+      if (willOpen) {
+        loadCountries();
+        renderCountryList(countrySearchEl.value);
+        countrySearchEl.focus();
+      }
+    });
+
+    document.getElementById('countryClose').addEventListener('click', () => {
+      countryPop.hidden = true;
+    });
+
+    document.getElementById('countryClear').addEventListener('click', () => {
+      selectedCountries.clear();
+      saveCountries();
+      refreshCountryHighlight();
+      renderCountryList(countrySearchEl.value);
+    });
+
+    countrySearchEl.addEventListener('input', () => renderCountryList(countrySearchEl.value));
+
+    document.addEventListener('click', (e) => {
+      if (countryPop.hidden) return;
+      if (countryPop.contains(e.target) || countryBtn.contains(e.target)) return;
+      countryPop.hidden = true;
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') countryPop.hidden = true;
+    });
+
+    refreshCountryHighlight();
 
     // ---------- 控件 ----------
     document.getElementById('toggleRotate').addEventListener('change', (e) => {
