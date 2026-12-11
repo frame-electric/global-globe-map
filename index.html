@@ -447,8 +447,9 @@
 
     // 壁纸模式：?wallpaper=1 隐藏所有界面；再加 &interactive=1 保留拖拽/缩放/点击
     const urlParams = new URLSearchParams(location.search);
-    const wallpaperMode = urlParams.has('wallpaper');
-    const wallpaperInteractive = wallpaperMode && urlParams.get('interactive') === '1';
+    const wallpaperMode = urlParams.has('wallpaper') || window.TERRA_WALLPAPER === true;
+    const wallpaperInteractive = wallpaperMode && (urlParams.get('interactive') === '1' ||
+      (window.TERRA_WALLPAPER === true && urlParams.get('interactive') !== '0'));
     if (wallpaperMode) {
       document.body.classList.add('wallpaper');
       if (wallpaperInteractive) {
