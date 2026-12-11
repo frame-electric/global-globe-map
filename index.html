@@ -13,7 +13,6 @@
     --text: #e8f0fb;
     --muted: #8fa3bd;
     --accent: #49a6ff;
-    --accent-dim: #1d4b78;
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -84,7 +83,7 @@
     transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s;
   }
 
-  .panel-head { padding: 16px 16px 10px; }
+  .panel-head { padding: 16px 16px 6px; }
   .panel-head h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: 0.06em; }
   .panel-head span { font-size: 11px; color: var(--muted); }
 
@@ -118,6 +117,7 @@
     width: 6px; height: 6px; border-radius: 50%; flex: none;
     background: var(--accent); box-shadow: 0 0 8px rgba(73, 166, 255, 0.8);
   }
+  .city[data-tier="1"] .dot { background: #ffd479; box-shadow: 0 0 8px rgba(255, 212, 121, 0.9); }
   .city .meta { min-width: 0; flex: 1; }
   .city .name { font-size: 13px; display: block; }
   .city .coord { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -249,6 +249,7 @@
     <div class="panel-foot">
       <label class="switch">自动旋转<input type="checkbox" id="toggleRotate" checked /><span class="track"></span></label>
       <label class="switch">经纬网<input type="checkbox" id="toggleGrid" /><span class="track"></span></label>
+      <label class="switch">国界与国名<input type="checkbox" id="toggleBorders" checked /><span class="track"></span></label>
       <label class="switch">城市标记<input type="checkbox" id="toggleMarkers" checked /><span class="track"></span></label>
       <button class="reset" id="reset">重置视角</button>
     </div>
@@ -261,7 +262,7 @@
     <div class="coord" id="coord">— &nbsp;—</div>
   </div>
 
-  <div class="hint">拖拽旋转 · 滚轮缩放 · 双指手势</div>
+  <div class="hint">拖拽旋转 · 滚轮缩放 · 放大后显示更多地名</div>
 
   <div class="loader" id="loader">
     <div class="loader-inner">
@@ -275,7 +276,8 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "topojson-client": "https://cdn.jsdelivr.net/npm/topojson-client@3/+esm"
       }
     }
   </script>
@@ -283,33 +285,211 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import * as topojson from 'topojson-client';
 
     const EARTH_RADIUS = 1;
+    const DEFAULT_DIST = 2.6;
+    const TIER_MAX_DIST = { 1: Infinity, 2: 2.5, 3: 1.85 };
 
     const CITIES = [
-      { name: '北京', country: '中国', lat: 39.9042, lon: 116.4074 },
-      { name: '上海', country: '中国', lat: 31.2304, lon: 121.4737 },
-      { name: '香港', country: '中国', lat: 22.3193, lon: 114.1694 },
-      { name: '东京', country: '日本', lat: 35.6762, lon: 139.6503 },
-      { name: '首尔', country: '韩国', lat: 37.5665, lon: 126.978 },
-      { name: '新加坡', country: '新加坡', lat: 1.3521, lon: 103.8198 },
-      { name: '孟买', country: '印度', lat: 19.076, lon: 72.8777 },
-      { name: '迪拜', country: '阿联酋', lat: 25.2048, lon: 55.2708 },
-      { name: '莫斯科', country: '俄罗斯', lat: 55.7558, lon: 37.6173 },
-      { name: '伦敦', country: '英国', lat: 51.5072, lon: -0.1276 },
-      { name: '巴黎', country: '法国', lat: 48.8566, lon: 2.3522 },
-      { name: '开罗', country: '埃及', lat: 30.0444, lon: 31.2357 },
-      { name: '内罗毕', country: '肯尼亚', lat: -1.2921, lon: 36.8219 },
-      { name: '开普敦', country: '南非', lat: -33.9249, lon: 18.4241 },
-      { name: '纽约', country: '美国', lat: 40.7128, lon: -74.006 },
-      { name: '旧金山', country: '美国', lat: 37.7749, lon: -122.4194 },
-      { name: '墨西哥城', country: '墨西哥', lat: 19.4326, lon: -99.1332 },
-      { name: '圣保罗', country: '巴西', lat: -23.5505, lon: -46.6333 },
-      { name: '布宜诺斯艾利斯', country: '阿根廷', lat: -34.6037, lon: -58.3816 },
-      { name: '悉尼', country: '澳大利亚', lat: -33.8688, lon: 151.2093 },
-      { name: '奥克兰', country: '新西兰', lat: -36.8485, lon: 174.7633 },
-      { name: '雷克雅未克', country: '冰岛', lat: 64.1466, lon: -21.9426 }
+      // 一级：全球枢纽，始终显示
+      { name: '北京', country: '中国', lat: 39.9042, lon: 116.4074, tier: 1 },
+      { name: '上海', country: '中国', lat: 31.2304, lon: 121.4737, tier: 1 },
+      { name: '香港', country: '中国', lat: 22.3193, lon: 114.1694, tier: 1 },
+      { name: '东京', country: '日本', lat: 35.6762, lon: 139.6503, tier: 1 },
+      { name: '首尔', country: '韩国', lat: 37.5665, lon: 126.978, tier: 1 },
+      { name: '新加坡', country: '新加坡', lat: 1.3521, lon: 103.8198, tier: 1 },
+      { name: '孟买', country: '印度', lat: 19.076, lon: 72.8777, tier: 1 },
+      { name: '迪拜', country: '阿联酋', lat: 25.2048, lon: 55.2708, tier: 1 },
+      { name: '莫斯科', country: '俄罗斯', lat: 55.7558, lon: 37.6173, tier: 1 },
+      { name: '伦敦', country: '英国', lat: 51.5072, lon: -0.1276, tier: 1 },
+      { name: '巴黎', country: '法国', lat: 48.8566, lon: 2.3522, tier: 1 },
+      { name: '开罗', country: '埃及', lat: 30.0444, lon: 31.2357, tier: 1 },
+      { name: '拉各斯', country: '尼日利亚', lat: 6.5244, lon: 3.3792, tier: 1 },
+      { name: '约翰内斯堡', country: '南非', lat: -26.2041, lon: 28.0473, tier: 1 },
+      { name: '纽约', country: '美国', lat: 40.7128, lon: -74.006, tier: 1 },
+      { name: '洛杉矶', country: '美国', lat: 34.0522, lon: -118.2437, tier: 1 },
+      { name: '墨西哥城', country: '墨西哥', lat: 19.4326, lon: -99.1332, tier: 1 },
+      { name: '圣保罗', country: '巴西', lat: -23.5505, lon: -46.6333, tier: 1 },
+      { name: '布宜诺斯艾利斯', country: '阿根廷', lat: -34.6037, lon: -58.3816, tier: 1 },
+      { name: '悉尼', country: '澳大利亚', lat: -33.8688, lon: 151.2093, tier: 1 },
+
+      // 二级：区域中心，拉近后显示
+      { name: '广州', country: '中国', lat: 23.1291, lon: 113.2644, tier: 2 },
+      { name: '深圳', country: '中国', lat: 22.5431, lon: 114.0579, tier: 2 },
+      { name: '成都', country: '中国', lat: 30.5728, lon: 104.0668, tier: 2 },
+      { name: '重庆', country: '中国', lat: 29.563, lon: 106.5516, tier: 2 },
+      { name: '杭州', country: '中国', lat: 30.2741, lon: 120.1551, tier: 2 },
+      { name: '武汉', country: '中国', lat: 30.5928, lon: 114.3055, tier: 2 },
+      { name: '西安', country: '中国', lat: 34.3416, lon: 108.9398, tier: 2 },
+      { name: '南京', country: '中国', lat: 32.0603, lon: 118.7969, tier: 2 },
+      { name: '天津', country: '中国', lat: 39.0842, lon: 117.2009, tier: 2 },
+      { name: '台北', country: '中国', lat: 25.033, lon: 121.5654, tier: 2 },
+      { name: '大阪', country: '日本', lat: 34.6937, lon: 135.5023, tier: 2 },
+      { name: '曼谷', country: '泰国', lat: 13.7563, lon: 100.5018, tier: 2 },
+      { name: '雅加达', country: '印度尼西亚', lat: -6.2088, lon: 106.8456, tier: 2 },
+      { name: '马尼拉', country: '菲律宾', lat: 14.5995, lon: 120.9842, tier: 2 },
+      { name: '河内', country: '越南', lat: 21.0278, lon: 105.8342, tier: 2 },
+      { name: '胡志明市', country: '越南', lat: 10.8231, lon: 106.6297, tier: 2 },
+      { name: '吉隆坡', country: '马来西亚', lat: 3.139, lon: 101.6869, tier: 2 },
+      { name: '新德里', country: '印度', lat: 28.6139, lon: 77.209, tier: 2 },
+      { name: '加尔各答', country: '印度', lat: 22.5726, lon: 88.3639, tier: 2 },
+      { name: '班加罗尔', country: '印度', lat: 12.9716, lon: 77.5946, tier: 2 },
+      { name: '卡拉奇', country: '巴基斯坦', lat: 24.8607, lon: 67.0011, tier: 2 },
+      { name: '达卡', country: '孟加拉国', lat: 23.8103, lon: 90.4125, tier: 2 },
+      { name: '伊斯坦布尔', country: '土耳其', lat: 41.0082, lon: 28.9784, tier: 2 },
+      { name: '德黑兰', country: '伊朗', lat: 35.6892, lon: 51.389, tier: 2 },
+      { name: '利雅得', country: '沙特阿拉伯', lat: 24.7136, lon: 46.6753, tier: 2 },
+      { name: '内罗毕', country: '肯尼亚', lat: -1.2921, lon: 36.8219, tier: 2 },
+      { name: '开普敦', country: '南非', lat: -33.9249, lon: 18.4241, tier: 2 },
+      { name: '卡萨布兰卡', country: '摩洛哥', lat: 33.5731, lon: -7.5898, tier: 2 },
+      { name: '柏林', country: '德国', lat: 52.52, lon: 13.405, tier: 2 },
+      { name: '慕尼黑', country: '德国', lat: 48.1351, lon: 11.582, tier: 2 },
+      { name: '罗马', country: '意大利', lat: 41.9028, lon: 12.4964, tier: 2 },
+      { name: '马德里', country: '西班牙', lat: 40.4168, lon: -3.7038, tier: 2 },
+      { name: '巴塞罗那', country: '西班牙', lat: 41.3851, lon: 2.1734, tier: 2 },
+      { name: '阿姆斯特丹', country: '荷兰', lat: 52.3676, lon: 4.9041, tier: 2 },
+      { name: '布鲁塞尔', country: '比利时', lat: 50.8503, lon: 4.3517, tier: 2 },
+      { name: '维也纳', country: '奥地利', lat: 48.2082, lon: 16.3738, tier: 2 },
+      { name: '布拉格', country: '捷克', lat: 50.0755, lon: 14.4378, tier: 2 },
+      { name: '华沙', country: '波兰', lat: 52.2297, lon: 21.0122, tier: 2 },
+      { name: '基辅', country: '乌克兰', lat: 50.4501, lon: 30.5234, tier: 2 },
+      { name: '圣彼得堡', country: '俄罗斯', lat: 59.9311, lon: 30.3609, tier: 2 },
+      { name: '斯德哥尔摩', country: '瑞典', lat: 59.3293, lon: 18.0686, tier: 2 },
+      { name: '奥斯陆', country: '挪威', lat: 59.9139, lon: 10.7522, tier: 2 },
+      { name: '哥本哈根', country: '丹麦', lat: 55.6761, lon: 12.5683, tier: 2 },
+      { name: '苏黎世', country: '瑞士', lat: 47.3769, lon: 8.5417, tier: 2 },
+      { name: '雅典', country: '希腊', lat: 37.9838, lon: 23.7275, tier: 2 },
+      { name: '里斯本', country: '葡萄牙', lat: 38.7223, lon: -9.1393, tier: 2 },
+      { name: '芝加哥', country: '美国', lat: 41.8781, lon: -87.6298, tier: 2 },
+      { name: '旧金山', country: '美国', lat: 37.7749, lon: -122.4194, tier: 2 },
+      { name: '西雅图', country: '美国', lat: 47.6062, lon: -122.3321, tier: 2 },
+      { name: '华盛顿', country: '美国', lat: 38.9072, lon: -77.0369, tier: 2 },
+      { name: '波士顿', country: '美国', lat: 42.3601, lon: -71.0589, tier: 2 },
+      { name: '迈阿密', country: '美国', lat: 25.7617, lon: -80.1918, tier: 2 },
+      { name: '多伦多', country: '加拿大', lat: 43.6532, lon: -79.3832, tier: 2 },
+      { name: '温哥华', country: '加拿大', lat: 49.2827, lon: -123.1207, tier: 2 },
+      { name: '波哥大', country: '哥伦比亚', lat: 4.711, lon: -74.0721, tier: 2 },
+      { name: '利马', country: '秘鲁', lat: -12.0464, lon: -77.0428, tier: 2 },
+      { name: '圣地亚哥', country: '智利', lat: -33.4489, lon: -70.6693, tier: 2 },
+      { name: '里约热内卢', country: '巴西', lat: -22.9068, lon: -43.1729, tier: 2 },
+      { name: '墨尔本', country: '澳大利亚', lat: -37.8136, lon: 144.9631, tier: 2 },
+      { name: '珀斯', country: '澳大利亚', lat: -31.9505, lon: 115.8605, tier: 2 },
+      { name: '奥克兰', country: '新西兰', lat: -36.8485, lon: 174.7633, tier: 2 },
+
+      // 三级：近景明细
+      { name: '苏州', country: '中国', lat: 31.2989, lon: 120.5853, tier: 3 },
+      { name: '青岛', country: '中国', lat: 36.0671, lon: 120.3826, tier: 3 },
+      { name: '大连', country: '中国', lat: 38.914, lon: 121.6147, tier: 3 },
+      { name: '厦门', country: '中国', lat: 24.4798, lon: 118.0894, tier: 3 },
+      { name: '昆明', country: '中国', lat: 25.0389, lon: 102.7183, tier: 3 },
+      { name: '长沙', country: '中国', lat: 28.2282, lon: 112.9388, tier: 3 },
+      { name: '郑州', country: '中国', lat: 34.7466, lon: 113.6254, tier: 3 },
+      { name: '沈阳', country: '中国', lat: 41.8057, lon: 123.4315, tier: 3 },
+      { name: '哈尔滨', country: '中国', lat: 45.8038, lon: 126.5349, tier: 3 },
+      { name: '乌鲁木齐', country: '中国', lat: 43.8256, lon: 87.6168, tier: 3 },
+      { name: '拉萨', country: '中国', lat: 29.652, lon: 91.1721, tier: 3 },
+      { name: '澳门', country: '中国', lat: 22.1987, lon: 113.5439, tier: 3 },
+      { name: '高雄', country: '中国', lat: 22.6273, lon: 120.3014, tier: 3 },
+      { name: '釜山', country: '韩国', lat: 35.1796, lon: 129.0756, tier: 3 },
+      { name: '名古屋', country: '日本', lat: 35.1815, lon: 136.9066, tier: 3 },
+      { name: '札幌', country: '日本', lat: 43.0618, lon: 141.3545, tier: 3 },
+      { name: '清迈', country: '泰国', lat: 18.7883, lon: 98.9853, tier: 3 },
+      { name: '金边', country: '柬埔寨', lat: 11.5564, lon: 104.9282, tier: 3 },
+      { name: '仰光', country: '缅甸', lat: 16.8409, lon: 96.1735, tier: 3 },
+      { name: '科伦坡', country: '斯里兰卡', lat: 6.9271, lon: 79.8612, tier: 3 },
+      { name: '阿布扎比', country: '阿联酋', lat: 24.4539, lon: 54.3773, tier: 3 },
+      { name: '多哈', country: '卡塔尔', lat: 25.2854, lon: 51.531, tier: 3 },
+      { name: '安卡拉', country: '土耳其', lat: 39.9334, lon: 32.8597, tier: 3 },
+      { name: '亚的斯亚贝巴', country: '埃塞俄比亚', lat: 9.03, lon: 38.74, tier: 3 },
+      { name: '阿尔及尔', country: '阿尔及利亚', lat: 36.7538, lon: 3.0588, tier: 3 },
+      { name: '突尼斯', country: '突尼斯', lat: 36.8065, lon: 10.1815, tier: 3 },
+      { name: '金沙萨', country: '刚果（金）', lat: -4.4419, lon: 15.2663, tier: 3 },
+      { name: '罗安达', country: '安哥拉', lat: -8.839, lon: 13.2894, tier: 3 },
+      { name: '哈拉雷', country: '津巴布韦', lat: -17.8252, lon: 31.0335, tier: 3 },
+      { name: '赫尔辛基', country: '芬兰', lat: 60.1699, lon: 24.9384, tier: 3 },
+      { name: '都柏林', country: '爱尔兰', lat: 53.3498, lon: -6.2603, tier: 3 },
+      { name: '爱丁堡', country: '英国', lat: 55.9533, lon: -3.1883, tier: 3 },
+      { name: '米兰', country: '意大利', lat: 45.4642, lon: 9.19, tier: 3 },
+      { name: '那不勒斯', country: '意大利', lat: 40.8518, lon: 14.2681, tier: 3 },
+      { name: '汉堡', country: '德国', lat: 53.5511, lon: 9.9937, tier: 3 },
+      { name: '法兰克福', country: '德国', lat: 50.1109, lon: 8.6821, tier: 3 },
+      { name: '克拉科夫', country: '波兰', lat: 50.0647, lon: 19.945, tier: 3 },
+      { name: '布达佩斯', country: '匈牙利', lat: 47.4979, lon: 19.0402, tier: 3 },
+      { name: '贝尔格莱德', country: '塞尔维亚', lat: 44.7866, lon: 20.4489, tier: 3 },
+      { name: '布加勒斯特', country: '罗马尼亚', lat: 44.4268, lon: 26.1025, tier: 3 },
+      { name: '索非亚', country: '保加利亚', lat: 42.6977, lon: 23.3219, tier: 3 },
+      { name: '马斯喀特', country: '阿曼', lat: 23.588, lon: 58.3829, tier: 3 },
+      { name: '海得拉巴', country: '印度', lat: 17.385, lon: 78.4867, tier: 3 },
+      { name: '金奈', country: '印度', lat: 13.0827, lon: 80.2707, tier: 3 },
+      { name: '拉合尔', country: '巴基斯坦', lat: 31.5204, lon: 74.3587, tier: 3 },
+      { name: '加德满都', country: '尼泊尔', lat: 27.7172, lon: 85.324, tier: 3 },
+      { name: '惠灵顿', country: '新西兰', lat: -41.2866, lon: 174.7756, tier: 3 },
+      { name: '布里斯班', country: '澳大利亚', lat: -27.4698, lon: 153.0251, tier: 3 },
+      { name: '阿德莱德', country: '澳大利亚', lat: -34.9285, lon: 138.6007, tier: 3 },
+      { name: '蒙特利尔', country: '加拿大', lat: 45.5019, lon: -73.5674, tier: 3 },
+      { name: '卡尔加里', country: '加拿大', lat: 51.0447, lon: -114.0719, tier: 3 },
+      { name: '休斯敦', country: '美国', lat: 29.7604, lon: -95.3698, tier: 3 },
+      { name: '达拉斯', country: '美国', lat: 32.7767, lon: -96.797, tier: 3 },
+      { name: '丹佛', country: '美国', lat: 39.7392, lon: -104.9903, tier: 3 },
+      { name: '拉斯维加斯', country: '美国', lat: 36.1699, lon: -115.1398, tier: 3 },
+      { name: '亚特兰大', country: '美国', lat: 33.749, lon: -84.388, tier: 3 },
+      { name: '哈瓦那', country: '古巴', lat: 23.1136, lon: -82.3666, tier: 3 },
+      { name: '基多', country: '厄瓜多尔', lat: -0.1807, lon: -78.4678, tier: 3 },
+      { name: '加拉加斯', country: '委内瑞拉', lat: 10.4806, lon: -66.9036, tier: 3 },
+      { name: '蒙得维的亚', country: '乌拉圭', lat: -34.9011, lon: -56.1645, tier: 3 },
+      { name: '巴西利亚', country: '巴西', lat: -15.7939, lon: -47.8828, tier: 3 },
+      { name: '危地马拉城', country: '危地马拉', lat: 14.6349, lon: -90.5069, tier: 3 }
     ];
+
+    // 中文国名（对应 world-atlas 中的英文名）
+    const COUNTRY_ZH = {
+      'Afghanistan': '阿富汗', 'Albania': '阿尔巴尼亚', 'Algeria': '阿尔及利亚', 'Angola': '安哥拉',
+      'Antarctica': '南极洲', 'Argentina': '阿根廷', 'Armenia': '亚美尼亚', 'Australia': '澳大利亚',
+      'Austria': '奥地利', 'Azerbaijan': '阿塞拜疆', 'Bahamas': '巴哈马', 'Bangladesh': '孟加拉国',
+      'Belarus': '白俄罗斯', 'Belgium': '比利时', 'Belize': '伯利兹', 'Benin': '贝宁',
+      'Bhutan': '不丹', 'Bolivia': '玻利维亚', 'Bosnia and Herz.': '波黑', 'Botswana': '博茨瓦纳',
+      'Brazil': '巴西', 'Brunei': '文莱', 'Bulgaria': '保加利亚', 'Burkina Faso': '布基纳法索',
+      'Burundi': '布隆迪', 'Cambodia': '柬埔寨', 'Cameroon': '喀麦隆', 'Canada': '加拿大',
+      'Central African Rep.': '中非', 'Chad': '乍得', 'Chile': '智利', 'China': '中国',
+      'Colombia': '哥伦比亚', 'Congo': '刚果（布）', 'Costa Rica': '哥斯达黎加', 'Croatia': '克罗地亚',
+      'Cuba': '古巴', 'Cyprus': '塞浦路斯', 'Czechia': '捷克', "Côte d'Ivoire": '科特迪瓦',
+      'Dem. Rep. Congo': '刚果（金）', 'Denmark': '丹麦', 'Djibouti': '吉布提', 'Dominican Rep.': '多米尼加',
+      'Ecuador': '厄瓜多尔', 'Egypt': '埃及', 'El Salvador': '萨尔瓦多', 'Eq. Guinea': '赤道几内亚',
+      'Eritrea': '厄立特里亚', 'Estonia': '爱沙尼亚', 'Ethiopia': '埃塞俄比亚', 'Falkland Is.': '福克兰群岛',
+      'Fiji': '斐济', 'Finland': '芬兰', 'Fr. S. Antarctic Lands': '法属南部领地', 'France': '法国',
+      'Gabon': '加蓬', 'Gambia': '冈比亚', 'Georgia': '格鲁吉亚', 'Germany': '德国',
+      'Ghana': '加纳', 'Greece': '希腊', 'Greenland': '格陵兰', 'Guatemala': '危地马拉',
+      'Guinea': '几内亚', 'Guinea-Bissau': '几内亚比绍', 'Guyana': '圭亚那', 'Haiti': '海地',
+      'Honduras': '洪都拉斯', 'Hungary': '匈牙利', 'Iceland': '冰岛', 'India': '印度',
+      'Indonesia': '印度尼西亚', 'Iran': '伊朗', 'Iraq': '伊拉克', 'Ireland': '爱尔兰',
+      'Israel': '以色列', 'Italy': '意大利', 'Jamaica': '牙买加', 'Japan': '日本',
+      'Jordan': '约旦', 'Kazakhstan': '哈萨克斯坦', 'Kenya': '肯尼亚', 'Kosovo': '科索沃',
+      'Kuwait': '科威特', 'Kyrgyzstan': '吉尔吉斯斯坦', 'Laos': '老挝', 'Latvia': '拉脱维亚',
+      'Lebanon': '黎巴嫩', 'Lesotho': '莱索托', 'Liberia': '利比里亚', 'Libya': '利比亚',
+      'Lithuania': '立陶宛', 'Luxembourg': '卢森堡', 'Macedonia': '北马其顿', 'Madagascar': '马达加斯加',
+      'Malawi': '马拉维', 'Malaysia': '马来西亚', 'Mali': '马里', 'Mauritania': '毛里塔尼亚',
+      'Mexico': '墨西哥', 'Moldova': '摩尔多瓦', 'Mongolia': '蒙古', 'Montenegro': '黑山',
+      'Morocco': '摩洛哥', 'Mozambique': '莫桑比克', 'Myanmar': '缅甸', 'N. Cyprus': '北塞浦路斯',
+      'Namibia': '纳米比亚', 'Nepal': '尼泊尔', 'Netherlands': '荷兰', 'New Caledonia': '新喀里多尼亚',
+      'New Zealand': '新西兰', 'Nicaragua': '尼加拉瓜', 'Niger': '尼日尔', 'Nigeria': '尼日利亚',
+      'North Korea': '朝鲜', 'Norway': '挪威', 'Oman': '阿曼', 'Pakistan': '巴基斯坦',
+      'Palestine': '巴勒斯坦', 'Panama': '巴拿马', 'Papua New Guinea': '巴布亚新几内亚', 'Paraguay': '巴拉圭',
+      'Peru': '秘鲁', 'Philippines': '菲律宾', 'Poland': '波兰', 'Portugal': '葡萄牙',
+      'Puerto Rico': '波多黎各', 'Qatar': '卡塔尔', 'Romania': '罗马尼亚', 'Russia': '俄罗斯',
+      'Rwanda': '卢旺达', 'S. Sudan': '南苏丹', 'Saudi Arabia': '沙特阿拉伯', 'Senegal': '塞内加尔',
+      'Serbia': '塞尔维亚', 'Sierra Leone': '塞拉利昂', 'Slovakia': '斯洛伐克', 'Slovenia': '斯洛文尼亚',
+      'Solomon Is.': '所罗门群岛', 'Somalia': '索马里', 'Somaliland': '索马里兰', 'South Africa': '南非',
+      'South Korea': '韩国', 'Spain': '西班牙', 'Sri Lanka': '斯里兰卡', 'Sudan': '苏丹',
+      'Suriname': '苏里南', 'Sweden': '瑞典', 'Switzerland': '瑞士', 'Syria': '叙利亚',
+      'Taiwan': '中国台湾', 'Tajikistan': '塔吉克斯坦', 'Tanzania': '坦桑尼亚', 'Thailand': '泰国',
+      'Timor-Leste': '东帝汶', 'Togo': '多哥', 'Trinidad and Tobago': '特立尼达和多巴哥',
+      'Tunisia': '突尼斯', 'Turkey': '土耳其', 'Turkmenistan': '土库曼斯坦', 'Uganda': '乌干达',
+      'Ukraine': '乌克兰', 'United Arab Emirates': '阿联酋', 'United Kingdom': '英国',
+      'United States of America': '美国', 'Uruguay': '乌拉圭', 'Uzbekistan': '乌兹别克斯坦',
+      'Vanuatu': '瓦努阿图', 'Venezuela': '委内瑞拉', 'Vietnam': '越南', 'W. Sahara': '西撒哈拉',
+      'Yemen': '也门', 'Zambia': '赞比亚', 'Zimbabwe': '津巴布韦', 'eSwatini': '斯威士兰'
+    };
 
     const TEXTURE_SETS = [
       {
@@ -359,7 +539,7 @@
     controls.rotateSpeed = 0.45;
     controls.zoomSpeed = 0.7;
     controls.enablePan = false;
-    controls.minDistance = 1.35;
+    controls.minDistance = 1.3;
     controls.maxDistance = 6;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 0.32;
@@ -405,18 +585,14 @@
 
     const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 96, 96);
     const earthMat = new THREE.MeshPhongMaterial({
-      color: 0xffffff,
+      color: 0x1b4f7a,
       specular: new THREE.Color(0x335d80),
       shininess: 14
     });
     const earth = new THREE.Mesh(earthGeo, earthMat);
     earthGroup.add(earth);
 
-    // 备用外观：纹理失败时仍呈现海洋色球体
-    earthMat.color.set(0x1b4f7a);
-
-    const manager = new THREE.LoadingManager();
-    const texLoader = new THREE.TextureLoader(manager);
+    const texLoader = new THREE.TextureLoader();
     texLoader.setCrossOrigin('anonymous');
 
     function loadWithFallback(urls, colorSpace) {
@@ -441,10 +617,13 @@
 
     async function loadEarthTextures() {
       const set = TEXTURE_SETS[0];
+      const timeout = setTimeout(() => loaderEl.classList.add('done'), 9000);
+
       const [map, bump] = await Promise.all([
         loadWithFallback(set.map, THREE.SRGBColorSpace),
         loadWithFallback(set.bump)
       ]);
+      clearTimeout(timeout);
       if (map) {
         earthMat.map = map;
         earthMat.color.set(0xffffff);
@@ -510,13 +689,62 @@
       addLine(pts);
     }
 
-    // ---------- 城市标记 ----------
-    const markerGroup = new THREE.Group();
-    earthGroup.add(markerGroup);
+    // ---------- 标签纹理 ----------
+    function makeLabelTexture(text, opts = {}) {
+      const {
+        fontSize = 34,
+        color = '#e8f2ff',
+        bg = 'rgba(6, 14, 26, 0.55)',
+        border = 'rgba(120, 180, 255, 0.25)',
+        stroke = null,
+        padX = 24,
+        padY = 18
+      } = opts;
 
-    const dotGeo = new THREE.SphereGeometry(0.0075, 10, 10);
-    const dotMat = new THREE.MeshBasicMaterial({ color: 0xffd479 });
-    const ringTexture = makeRingTexture();
+      const c = document.createElement('canvas');
+      const ctx = c.getContext('2d');
+      const font = `600 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.font = font;
+      const w = Math.ceil(ctx.measureText(text).width) + padX * 2;
+      const h = fontSize + padY * 2;
+      c.width = w;
+      c.height = h;
+
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (bg) {
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        const r = h / 2;
+        ctx.moveTo(r, 0);
+        ctx.lineTo(w - r, 0);
+        ctx.arc(w - r, r, r, -Math.PI / 2, Math.PI / 2);
+        ctx.lineTo(r, h);
+        ctx.arc(r, r, r, Math.PI / 2, -Math.PI / 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (border) {
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 6;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(text, w / 2, h / 2 + 1);
+      }
+      ctx.fillStyle = color;
+      ctx.fillText(text, w / 2, h / 2 + 1);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return { tex, aspect: w / h };
+    }
 
     function makeRingTexture() {
       const size = 128;
@@ -535,68 +763,181 @@
       return tex;
     }
 
-    function makeLabelTexture(text) {
-      const pad = 26;
-      const fontSize = 34;
-      const c = document.createElement('canvas');
-      const ctx = c.getContext('2d');
-      ctx.font = `600 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
-      const w = Math.ceil(ctx.measureText(text).width) + pad * 2;
-      const h = fontSize + pad;
-      c.width = w;
-      c.height = h;
-      ctx.font = `600 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
-      ctx.fillStyle = 'rgba(6, 14, 26, 0.55)';
-      ctx.beginPath();
-      const r = h / 2;
-      ctx.moveTo(r, 0);
-      ctx.lineTo(w - r, 0);
-      ctx.arc(w - r, r, r, -Math.PI / 2, Math.PI / 2);
-      ctx.lineTo(r, h);
-      ctx.arc(r, r, r, Math.PI / 2, -Math.PI / 2);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(120, 180, 255, 0.25)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.fillStyle = '#e8f2ff';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, w / 2, h / 2 + 1);
-      const tex = new THREE.CanvasTexture(c);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
-      return { tex, aspect: w / h };
-    }
+    // ---------- 城市标记 ----------
+    const markerGroup = new THREE.Group();
+    earthGroup.add(markerGroup);
 
+    const dotGeo = new THREE.SphereGeometry(0.0068, 10, 10);
+    const dotMats = {
+      1: new THREE.MeshBasicMaterial({ color: 0xffd479 }),
+      2: new THREE.MeshBasicMaterial({ color: 0x9fd0ff }),
+      3: new THREE.MeshBasicMaterial({ color: 0x8fb3d6 })
+    };
+    const ringTexture = makeRingTexture();
     const markers = [];
+
     for (const city of CITIES) {
       const pos = latLonToVector3(city.lat, city.lon, EARTH_RADIUS * 1.004);
       const group = new THREE.Group();
       group.position.copy(pos);
-      group.lookAt(pos.clone().multiplyScalar(2));
 
-      const dot = new THREE.Mesh(dotGeo, dotMat);
+      const dot = new THREE.Mesh(dotGeo, dotMats[city.tier]);
       group.add(dot);
 
       const ringMat = new THREE.SpriteMaterial({
         map: ringTexture, color: 0xffffff, transparent: true,
-        opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending
+        opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending
       });
       const ring = new THREE.Sprite(ringMat);
-      ring.scale.setScalar(0.045);
+      ring.scale.setScalar(0.04);
       group.add(ring);
 
       const label = makeLabelTexture(city.name);
-      const labelMat = new THREE.SpriteMaterial({ map: label.tex, transparent: true, depthWrite: false });
+      const labelHeight = 0.05;
+      const labelMat = new THREE.SpriteMaterial({
+        map: label.tex, transparent: true, depthWrite: false, opacity: 1
+      });
       const sprite = new THREE.Sprite(labelMat);
-      const labelHeight = 0.052;
       sprite.scale.set(labelHeight * label.aspect, labelHeight, 1);
-      sprite.position.set(0, 0.055, 0);
+      sprite.position.copy(pos).normalize().multiplyScalar(0.06);
       group.add(sprite);
 
       markerGroup.add(group);
-      markers.push({ city, group, ring, ringMat, sprite, labelMat, normal: pos.clone().normalize() });
+      markers.push({
+        city, group, dot, ring, ringMat, sprite, labelMat,
+        baseW: labelHeight * label.aspect,
+        baseH: labelHeight,
+        normal: pos.clone().normalize()
+      });
+    }
+
+    // ---------- 国界与国名 ----------
+    const borderGroup = new THREE.Group();
+    earthGroup.add(borderGroup);
+
+    let borderLines = null;
+    const countryLabels = [];
+
+    // 球面三角扇求质心与面积，可正确处理跨越 180° 经线的国家
+    function ringSphericalInfo(ring) {
+      const pts = [];
+      for (const [lon, lat] of ring) {
+        const v = latLonToVector3(lat, lon, 1);
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.abs(v.x - prev.x) + Math.abs(v.y - prev.y) + Math.abs(v.z - prev.z) > 1e-9) {
+          pts.push(v);
+        }
+      }
+      if (pts.length < 4) return null;
+
+      const p0 = pts[0];
+      let cx = 0, cy = 0, cz = 0, area = 0;
+      const c = new THREE.Vector3();
+      const cross = new THREE.Vector3();
+      for (let i = 1; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const det = p0.dot(cross.crossVectors(a, b));
+        const den = 1 + p0.dot(a) + a.dot(b) + b.dot(p0);
+        const excess = 2 * Math.atan2(det, den);
+        c.copy(p0).add(a).add(b).normalize();
+        cx += excess * c.x;
+        cy += excess * c.y;
+        cz += excess * c.z;
+        area += excess;
+      }
+      if (Math.abs(area) < 1e-12) return null;
+
+      const sign = area < 0 ? -1 : 1;
+      const dir = new THREE.Vector3(cx * sign, cy * sign, cz * sign).normalize();
+      const lat = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)) * 180 / Math.PI;
+      const lon = ((Math.atan2(dir.z, -dir.x) * 180 / Math.PI - 180) + 540) % 360 - 180;
+      return { lat, lon, area: Math.abs(area) * (180 / Math.PI) ** 2 };
+    }
+
+    function countryAnchor(geometry) {
+      const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+      let best = null;
+      for (const poly of polygons) {
+        const outer = poly[0];
+        if (!outer || outer.length < 4) continue;
+        const info = ringSphericalInfo(outer);
+        if (!info) continue;
+        if (!best || info.area > best.area) best = info;
+      }
+      return best;
+    }
+
+    async function loadCountries() {
+      const urls = [
+        'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json',
+        'https://unpkg.com/world-atlas@2/countries-110m.json'
+      ];
+      let topo = null;
+      for (const url of urls) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          topo = await res.json();
+          break;
+        } catch (err) {
+          // 尝试下一个源
+        }
+      }
+      if (!topo) return;
+
+      const R = EARTH_RADIUS * 1.0025;
+      const positions = [];
+      const mesh = topojson.mesh(topo, topo.objects.countries);
+      for (const line of mesh.coordinates) {
+        for (let i = 0; i < line.length - 1; i++) {
+          const a = latLonToVector3(line[i][1], line[i][0], R);
+          const b = latLonToVector3(line[i + 1][1], line[i + 1][0], R);
+          positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        }
+      }
+
+      const borderGeo = new THREE.BufferGeometry();
+      borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      borderLines = new THREE.LineSegments(borderGeo, new THREE.LineBasicMaterial({
+        color: 0x8fc8ff, transparent: true, opacity: 0.3, depthWrite: false
+      }));
+      borderGroup.add(borderLines);
+
+      const countries = topojson.feature(topo, topo.objects.countries);
+      for (const feature of countries.features) {
+        const zh = COUNTRY_ZH[feature.properties.name];
+        if (!zh) continue;
+        const anchor = countryAnchor(feature.geometry);
+        if (!anchor || anchor.area < 0.8) continue;
+
+        const pos = latLonToVector3(anchor.lat, anchor.lon, EARTH_RADIUS * 1.012);
+        const label = makeLabelTexture(zh, {
+          fontSize: 30,
+          color: '#e2eefc',
+          bg: null,
+          border: null,
+          stroke: 'rgba(3, 10, 20, 0.95)',
+          padX: 16,
+          padY: 8
+        });
+        const h = 0.042;
+        const mat = new THREE.SpriteMaterial({
+          map: label.tex, transparent: true, depthWrite: false, opacity: 0
+        });
+        const sprite = new THREE.Sprite(mat);
+        sprite.position.copy(pos);
+        sprite.scale.set(h * label.aspect, h, 1);
+        borderGroup.add(sprite);
+        countryLabels.push({
+          name: zh,
+          sprite, mat, pos,
+          normal: pos.clone().normalize(),
+          area: anchor.area,
+          baseW: h * label.aspect,
+          baseH: h
+        });
+      }
     }
 
     // ---------- 交互 ----------
@@ -604,7 +945,6 @@
     const pointer = new THREE.Vector2();
     let hoverDirty = false;
     let hasPointer = false;
-    let lastHover = null;
 
     function setPointerFromEvent(e) {
       pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
@@ -681,10 +1021,14 @@
     }
 
     // ---------- 城市列表 ----------
+    let currentCity = null;
+
     function renderCityList(filter = '') {
       const kw = filter.trim().toLowerCase();
       const items = CITIES.filter((c) =>
-        !kw || c.name.toLowerCase().includes(kw) || c.country.toLowerCase().includes(kw)
+        !kw || c.name.toLowerCase().includes(kw) ||
+        c.country.toLowerCase().includes(kw) ||
+        String(c.tier) === kw
       );
       listEl.innerHTML = '';
       if (!items.length) {
@@ -698,6 +1042,7 @@
         const btn = document.createElement('button');
         btn.className = 'city';
         btn.dataset.name = city.name;
+        btn.dataset.tier = city.tier;
         btn.innerHTML = `
           <span class="dot"></span>
           <span class="meta">
@@ -705,7 +1050,7 @@
             <span class="coord">${Math.abs(city.lat).toFixed(2)}°${city.lat >= 0 ? 'N' : 'S'} / ${Math.abs(city.lon).toFixed(2)}°${city.lon >= 0 ? 'E' : 'W'}</span>
           </span>`;
         btn.addEventListener('click', () => {
-          flyTo(city.lat, city.lon);
+          flyTo(city.lat, city.lon, city.tier === 1 ? 2.3 : city.tier === 2 ? 1.95 : 1.62);
           markActive(city.name);
           if (window.innerWidth <= 860) panelEl.classList.remove('open');
         });
@@ -714,7 +1059,6 @@
       markActive(currentCity);
     }
 
-    let currentCity = null;
     function markActive(name) {
       currentCity = name;
       listEl.querySelectorAll('.city').forEach((el) => {
@@ -731,6 +1075,9 @@
     });
     document.getElementById('toggleGrid').addEventListener('change', (e) => {
       gridGroup.visible = e.target.checked;
+    });
+    document.getElementById('toggleBorders').addEventListener('change', (e) => {
+      borderGroup.visible = e.target.checked;
     });
     document.getElementById('toggleMarkers').addEventListener('change', (e) => {
       markerGroup.visible = e.target.checked;
@@ -758,6 +1105,90 @@
 
     // ---------- 主循环 ----------
     const clock = new THREE.Clock();
+    const labelPlaced = [];
+    const projVec = new THREE.Vector3();
+    const worldVec = new THREE.Vector3();
+
+    function projectRect(worldPos, worldW, worldH) {
+      projVec.copy(worldPos).project(camera);
+      if (projVec.z > 1) return null;
+      const depth = camera.position.distanceTo(worldPos);
+      const scale = (window.innerHeight / 2) / (depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+      return {
+        x: (projVec.x * 0.5 + 0.5) * window.innerWidth,
+        y: (-projVec.y * 0.5 + 0.5) * window.innerHeight,
+        w: worldW * scale,
+        h: worldH * scale
+      };
+    }
+
+    function canPlace(rect) {
+      if (!rect) return false;
+      const pad = 1.12;
+      for (let i = 0; i < labelPlaced.length; i++) {
+        const p = labelPlaced[i];
+        if (Math.abs(rect.x - p.x) * 2 < (rect.w + p.w) * pad &&
+            Math.abs(rect.y - p.y) * 2 < (rect.h + p.h) * pad) {
+          return false;
+        }
+      }
+      labelPlaced.push(rect);
+      return true;
+    }
+
+    function updateLabels(dist, time) {
+      const camPos = camera.position;
+      const factor = THREE.MathUtils.clamp(dist / DEFAULT_DIST, 0.42, 2.4);
+      labelPlaced.length = 0;
+
+      if (markerGroup.visible) {
+        for (let i = 0; i < markers.length; i++) {
+          const m = markers[i];
+          const toCam = camPos.clone().sub(m.group.position).normalize();
+          const facing = m.normal.dot(toCam);
+          const visible = facing > 0.05 && dist <= TIER_MAX_DIST[m.city.tier];
+          m.group.visible = visible;
+          if (!visible) continue;
+
+          m.dot.scale.setScalar(factor);
+          const phase = (time * 0.85 + i * 0.31) % 1;
+          m.ring.scale.setScalar((0.032 + phase * 0.075) * factor);
+          m.ringMat.opacity = (1 - phase) * 0.7;
+
+          const w = m.baseW * factor;
+          const h = m.baseH * factor;
+          const rect = projectRect(worldVec.copy(m.group.position).add(m.sprite.position), w, h);
+          const show = canPlace(rect);
+          m.sprite.visible = show;
+          if (show) {
+            m.sprite.scale.set(w, h, 1);
+            m.labelMat.opacity = THREE.MathUtils.smoothstep(facing, 0.05, 0.3);
+          }
+        }
+      }
+
+      if (borderGroup.visible) {
+        const minArea = dist < 1.45 ? 0 : dist < 1.8 ? 8 : dist < 2.45 ? 25 : 60;
+        for (let i = 0; i < countryLabels.length; i++) {
+          const c = countryLabels[i];
+          const toCam = camPos.clone().sub(c.pos).normalize();
+          const facing = c.normal.dot(toCam);
+          const visible = facing > 0.1 && c.area >= minArea;
+          if (!visible) {
+            c.sprite.visible = false;
+            continue;
+          }
+          const w = c.baseW * factor * 0.95;
+          const h = c.baseH * factor * 0.95;
+          const show = canPlace(projectRect(c.pos, w, h));
+          c.sprite.visible = show;
+          if (show) {
+            c.sprite.scale.set(w, h, 1);
+            c.mat.opacity = THREE.MathUtils.smoothstep(facing, 0.1, 0.4) * 0.92;
+          }
+        }
+      }
+    }
 
     function animate() {
       requestAnimationFrame(animate);
@@ -769,24 +1200,7 @@
 
       stars.rotation.y = t * 0.008;
 
-      // 标记脉冲与背面遮挡处理
-      const isMarkersOn = markerGroup.visible;
-      if (isMarkersOn) {
-        const camPos = camera.position;
-        for (let i = 0; i < markers.length; i++) {
-          const m = markers[i];
-          const toCam = camPos.clone().sub(m.group.position).normalize();
-          const facing = m.normal.dot(toCam);
-          const visible = facing > 0.08;
-          m.group.visible = visible;
-          if (!visible) continue;
-          const phase = (t * 0.9 + i * 0.32) % 1;
-          const scale = 0.035 + phase * 0.09;
-          m.ring.scale.setScalar(scale);
-          m.ringMat.opacity = (1 - phase) * 0.75;
-          m.labelMat.opacity = THREE.MathUtils.smoothstep(facing, 0.08, 0.35);
-        }
-      }
+      updateLabels(camera.position.length(), t);
 
       if (hoverDirty) {
         updateReadout();
@@ -808,6 +1222,7 @@
     }
 
     loadEarthTextures();
+    loadCountries();
     animate();
   </script>
 </body>
