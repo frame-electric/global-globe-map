@@ -203,6 +203,12 @@
   .country-item:hover { background: rgba(73, 166, 255, 0.12); }
   .country-item input { accent-color: #49a6ff; cursor: pointer; }
   .country-item .iso { margin-left: auto; font-size: 10px; color: #63758d; }
+  .country-eez {
+    display: flex; align-items: center; gap: 8px; margin-top: 8px;
+    padding: 6px 8px; border-radius: 8px; background: rgba(73, 166, 255, 0.06);
+    font-size: 12px; color: var(--text); cursor: pointer;
+  }
+  .country-eez input { accent-color: #49a6ff; cursor: pointer; }
   .country-note { padding: 16px 10px; font-size: 11.5px; color: #6c7f96; text-align: center; }
   .country-foot {
     display: flex; align-items: center; justify-content: space-between;
@@ -348,6 +354,10 @@
       <button class="pop-close" id="countryClose" aria-label="关闭">×</button>
     </div>
     <input class="country-search" id="countrySearch" type="text" placeholder="搜索国家…" autocomplete="off" />
+    <label class="country-eez">
+      <input type="checkbox" id="countryEEZ" />
+      <span>含海域（EEZ）</span>
+    </label>
     <div class="country-list" id="countryList"></div>
     <div class="country-foot">
       <span id="countryStatus">未加载</span>
@@ -368,7 +378,8 @@
     数据 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 贡献者 ·
     <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ·
     <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre</a> ·
-    搜索 <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a>
+    搜索 <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a> ·
+    EEZ <a href="https://www.marineregions.org" target="_blank" rel="noopener">Marine Regions</a>
   </div>
 
   <div class="loader" id="loader">
@@ -1193,10 +1204,19 @@
     const countrySearchEl = document.getElementById('countrySearch');
     const countryListEl = document.getElementById('countryList');
     const countryStatusEl = document.getElementById('countryStatus');
+    const countryEEZEl = document.getElementById('countryEEZ');
 
     let countries = null;
     let countriesLoading = false;
     const selectedCountries = new Set();
+
+    let showEEZ = false;
+    try {
+      showEEZ = localStorage.getItem('terra.eez') === '1';
+    } catch (err) { /* 忽略本地存储异常 */ }
+    const eezCache = new Map();
+    const eezPending = new Set();
+    countryEEZEl.checked = showEEZ;
 
     // 勾选中国时一并高亮的地区（110m 数据里台湾是独立要素，港澳无独立要素）
     const CHINA_ASSOCIATED = new Set(['CN-TW', 'TW', 'HK', 'MO', 'CN-HK', 'CN-MO']);
@@ -1234,6 +1254,25 @@
         data: { type: 'FeatureCollection', features: [] }
       });
       const before = map.getLayer('city-dot-1') ? 'city-dot-1' : undefined;
+      map.addSource('hl-eez', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      map.addLayer({
+        id: 'hl-eez-fill',
+        type: 'fill',
+        source: 'hl-eez',
+        paint: { 'fill-color': '#3f9bff', 'fill-opacity': 0.16, 'fill-antialias': false }
+      }, before);
+      map.addLayer({
+        id: 'hl-eez-line',
+        type: 'line',
+        source: 'hl-eez',
+        paint: {
+          'line-color': '#7cc0ff', 'line-width': 0.9,
+          'line-opacity': 0.6, 'line-dasharray': [3, 2]
+        }
+      }, before);
       map.addLayer({
         id: 'hl-country-fill',
         type: 'fill',
@@ -1261,6 +1300,64 @@
       source.setData({ type: 'FeatureCollection', features });
     }
 
+    function refreshEEZ() {
+      const source = map.getSource('hl-eez');
+      if (!source) return;
+
+      let features = [];
+      let pending = 0;
+
+      if (showEEZ) {
+        const codes = new Set();
+        for (const code of selectedCountries) {
+          const feature = (countries || []).find((c) => c.properties.ISO_A2 === code);
+          const iso3 = feature && feature.properties.ISO_A3;
+          if (iso3 && iso3 !== '-99') codes.add(iso3);
+        }
+        if (selectedCountries.has('CN')) codes.add('TWN');
+
+        for (const iso3 of codes) {
+          if (eezCache.has(iso3)) {
+            features = features.concat(eezCache.get(iso3));
+          } else {
+            pending += 1;
+            loadEEZ(iso3);
+          }
+        }
+      }
+
+      source.setData({ type: 'FeatureCollection', features });
+
+      if (countries) {
+        countryStatusEl.textContent = pending
+          ? `正在加载 EEZ（${pending}）…`
+          : `共 ${countries.length} 个国家 / 地区`;
+      }
+    }
+
+    async function loadEEZ(iso3) {
+      if (eezCache.has(iso3) || eezPending.has(iso3)) return;
+      eezPending.add(iso3);
+      try {
+        const filter = encodeURIComponent(`iso_sov1='${iso3}'`);
+        const url = 'https://geo.vliz.be/geoserver/wfs?service=WFS&version=1.1.0'
+          + '&request=GetFeature&typeName=MarineRegions:eez&outputFormat=application/json'
+          + '&CQL_FILTER=' + filter;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const feats = (data.features || [])
+          .filter((f) => f.geometry)
+          .map((f) => ({ type: 'Feature', properties: { iso: iso3 }, geometry: f.geometry }));
+        eezCache.set(iso3, feats);
+      } catch (err) {
+        eezCache.set(iso3, []);
+      } finally {
+        eezPending.delete(iso3);
+        refreshEEZ();
+      }
+    }
+
     async function loadCountries() {
       if (countries || countriesLoading) return;
       countriesLoading = true;
@@ -1272,6 +1369,7 @@
         countries = data.features || [];
         countryStatusEl.textContent = `共 ${countries.length} 个国家 / 地区`;
         refreshCountryHighlight();
+        refreshEEZ();
       } catch (err) {
         countryStatusEl.textContent = '国家数据加载失败，请检查网络';
       } finally {
@@ -1329,6 +1427,7 @@
           else selectedCountries.delete(code);
           saveCountries();
           refreshCountryHighlight();
+          refreshEEZ();
         });
 
         const name = document.createElement('span');
@@ -1362,7 +1461,16 @@
       selectedCountries.clear();
       saveCountries();
       refreshCountryHighlight();
+      refreshEEZ();
       renderCountryList(countrySearchEl.value);
+    });
+
+    countryEEZEl.addEventListener('change', () => {
+      showEEZ = countryEEZEl.checked;
+      try {
+        localStorage.setItem('terra.eez', showEEZ ? '1' : '0');
+      } catch (err) { /* 忽略本地存储异常 */ }
+      refreshEEZ();
     });
 
     countrySearchEl.addEventListener('input', () => renderCountryList(countrySearchEl.value));
@@ -1378,6 +1486,7 @@
     });
 
     refreshCountryHighlight();
+    refreshEEZ();
 
     // ---------- 控件 ----------
     document.getElementById('toggleRotate').addEventListener('change', (e) => {
