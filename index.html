@@ -746,28 +746,50 @@
     let interacting = false;
     let spinHoldUntil = 0;
     let lastSpin = 0;
+    let wheelIdleTimer = 0;
 
-    map.on('dragstart', () => { interacting = true; });
-    map.on('dragend', () => {
+    function beginInteract() {
+      interacting = true;
+      clearTimeout(wheelIdleTimer);
+    }
+    function endInteract(delay = 2600) {
       interacting = false;
-      spinHoldUntil = performance.now() + 1500;
-    });
-    map.on('zoomstart', () => { interacting = true; });
-    map.on('zoomend', () => {
-      interacting = false;
-      spinHoldUntil = performance.now() + 1200;
-    });
+      spinHoldUntil = performance.now() + delay;
+    }
+
+    map.on('dragstart', beginInteract);
+    map.on('dragend', () => endInteract());
+    map.on('zoomstart', beginInteract);
+    map.on('zoomend', () => endInteract());
+
+    // 按下、触摸、滚轮立即让出自转，避免和用户操作抢相机
+    const canvasContainer = map.getCanvasContainer();
+    for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
+      canvasContainer.addEventListener(type, beginInteract, { passive: true });
+    }
+    canvasContainer.addEventListener('wheel', () => {
+      beginInteract();
+      clearTimeout(wheelIdleTimer);
+      wheelIdleTimer = setTimeout(() => endInteract(), 320);
+    }, { passive: true });
+    for (const type of ['pointerup', 'pointercancel', 'touchend', 'mouseup']) {
+      window.addEventListener(type, () => {
+        if (interacting) endInteract();
+      }, { passive: true });
+    }
 
     function spinLoop(now) {
       requestAnimationFrame(spinLoop);
       if (document.hidden) return;
       if (!autoRotate || interacting || !styleReady) return;
       if (now < spinHoldUntil) return;
+      if (map.isMoving()) return;
       if (map.getZoom() > 4) return;
       if (now - lastSpin < 55) return;
       lastSpin = now;
       const center = map.getCenter();
-      map.jumpTo({ center: [center.lng - 0.075, center.lat] });
+      // 经度必须保持在 ±180 内，否则长时间自转后 flyTo 会绕行数圈，表现为点击无反应
+      map.jumpTo({ center: [normalizeLon(center.lng - 0.075), center.lat] });
     }
     requestAnimationFrame(spinLoop);
 
