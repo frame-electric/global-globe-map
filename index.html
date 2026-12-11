@@ -220,6 +220,19 @@
     font-size: 11px; cursor: pointer; padding: 2px;
   }
 
+  /* ---------- 壁纸模式（?wallpaper=1） ---------- */
+  body.wallpaper { cursor: none; }
+  body.wallpaper .topbar,
+  body.wallpaper .panel,
+  body.wallpaper .panel-toggle,
+  body.wallpaper .country-pop,
+  body.wallpaper .readout,
+  body.wallpaper .hint { display: none !important; }
+  body.wallpaper .attribution {
+    font-size: 9px; letter-spacing: 0.02em; opacity: 0.28; pointer-events: none;
+  }
+  body.wallpaper .maplibregl-canvas { pointer-events: none; }
+
   /* ---------- 底部信息 ---------- */
   .readout {
     position: fixed; z-index: 10; left: 24px; bottom: 40px;
@@ -429,6 +442,19 @@
     });
 
     map.touchZoomRotate.disableRotation();
+
+    // 壁纸模式：?wallpaper=1 隐藏所有界面、禁用交互，只保留地球本身
+    const wallpaperMode = new URLSearchParams(location.search).has('wallpaper');
+    if (wallpaperMode) {
+      document.body.classList.add('wallpaper');
+      map.dragPan.disable();
+      map.scrollZoom.disable();
+      map.boxZoom.disable();
+      map.doubleClickZoom.disable();
+      map.dragRotate.disable();
+      map.keyboard.disable();
+      map.touchZoomRotate.disable();
+    }
 
     function showLoadError(message) {
       loadErrEl.textContent = message;
@@ -884,15 +910,20 @@
     function spinLoop(now) {
       requestAnimationFrame(spinLoop);
       if (document.hidden) return;
-      if (!autoRotate || interacting || !styleReady) return;
-      if (now < spinHoldUntil) return;
-      if (map.isMoving()) return;
-      if (map.getZoom() > 4) return;
-      if (now - lastSpin < 55) return;
+      if (!autoRotate || !styleReady) return;
+      if (!wallpaperMode) {
+        if (interacting) return;
+        if (now < spinHoldUntil) return;
+        if (map.isMoving()) return;
+        if (map.getZoom() > 4) return;
+      }
+      if (now - lastSpin < (wallpaperMode ? 33 : 55)) return;
       lastSpin = now;
       const center = map.getCenter();
+      // 壁纸模式用更慢的角速度，约 5 分钟转一圈
+      const step = wallpaperMode ? 0.04 : 0.075;
       // 经度必须保持在 ±180 内，否则长时间自转后 flyTo 会绕行数圈，表现为点击无反应
-      map.jumpTo({ center: [normalizeLon(center.lng - 0.075), center.lat] });
+      map.jumpTo({ center: [normalizeLon(center.lng - step), center.lat] });
     }
     requestAnimationFrame(spinLoop);
 
