@@ -641,7 +641,7 @@
         const lat = Math.asin(Math.sin(phi) * Math.cos(r) + Math.cos(phi) * Math.sin(r) * Math.cos(bearing));
         const lon = centerLon * DEG + Math.atan2(
           Math.sin(bearing) * Math.sin(r) * Math.cos(phi),
-          Math.cos(r) - Math.sin(phi) * Math.sin(r)
+          Math.cos(r) - Math.sin(phi) * Math.sin(lat)
         );
         ring.push([normalizeLon(lon / DEG), lat / DEG]);
       }
