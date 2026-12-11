@@ -277,7 +277,7 @@
     <strong>指针坐标</strong>
     <div class="coord" id="coord">— &nbsp;—</div>
     <div class="clock" id="clock">—</div>
-    <div class="clock" id="solarTime">地方太阳时 —</div>
+    <div class="clock" id="solarTime">当地 —</div>
   </div>
 
   <div class="hint">拖拽旋转地球 · 滚轮缩放 · 放大查看街道</div>
@@ -297,6 +297,7 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tz-lookup@6.1.25/tz.js"></script>
   <script src="cities.js"></script>
   <script>
     const DEFAULT_VIEW = { center: [105, 30], zoom: 2.2 };
@@ -800,18 +801,18 @@
     requestAnimationFrame(spinLoop);
 
     // ---------- 指针坐标 ----------
-    let pointerLon = null;
+    let pointerPos = null;
 
     map.on('mousemove', (e) => {
       const { lat, lng } = e.lngLat;
       coordEl.innerHTML = formatLat(lat) + ' &nbsp; ' + formatLon(lng);
-      pointerLon = normalizeLon(lng);
-      updateSolarTime();
+      pointerPos = { lat, lon: normalizeLon(lng) };
+      updateLocalTime();
     });
     map.on('mouseout', () => {
       coordEl.innerHTML = '— &nbsp;—';
-      pointerLon = null;
-      updateSolarTime();
+      pointerPos = null;
+      updateLocalTime();
     });
 
     function formatLat(lat) {
@@ -834,15 +835,57 @@
       clockEl.textContent = `本地 ${local} · UTC ${utc}`;
     }
 
-    // 指针所指经度的地方太阳时：UTC + 经度 × 4 分钟
-    function updateSolarTime() {
-      if (pointerLon === null) {
-        solarEl.textContent = '地方太阳时 —';
-        return;
+    // 指针所在位置的当地真实时间：用 tz-lookup 的时区边界数据取 IANA 时区
+    const zoneCache = new Map();
+    const formatCache = new Map();
+
+    function zoneAt(lat, lon) {
+      if (typeof tzlookup !== 'function') return null;
+      const key = `${Math.round(lat * 5)}:${Math.round(lon * 5)}`;
+      if (zoneCache.has(key)) return zoneCache.get(key);
+      let zone = null;
+      try {
+        zone = tzlookup(lat, lon);
+      } catch (err) {
+        zone = null;
       }
-      const d = new Date();
-      const utcSec = d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
-      let t = (utcSec + pointerLon * 240) % 86400;
+      zoneCache.set(key, zone);
+      return zone;
+    }
+
+    function formatZoneTime(date, zone) {
+      let fmt = formatCache.get(zone);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat('zh-CN', {
+          timeZone: zone,
+          hourCycle: 'h23',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        });
+        formatCache.set(zone, fmt);
+      }
+      return fmt.format(date);
+    }
+
+    function updateLocalTime() {
+      const now = new Date();
+      const lat = pointerPos ? pointerPos.lat : map.getCenter().lat;
+      const lon = pointerPos ? pointerPos.lon : normalizeLon(map.getCenter().lng);
+      const zone = zoneAt(lat, lon);
+
+      if (zone) {
+        try {
+          solarEl.textContent = `当地 ${formatZoneTime(now, zone)} · ${zone}`;
+          return;
+        } catch (err) {
+          // 时区不可用，继续走太阳时兜底
+        }
+      }
+
+      // 时区数据不可用时，退回按经度推算的太阳时
+      const utcSec = now.getUTCHours() * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds();
+      let t = (utcSec + lon * 240) % 86400;
       if (t < 0) t += 86400;
       const hh = pad2(Math.floor(t / 3600));
       const mm = pad2(Math.floor((t % 3600) / 60));
@@ -851,11 +894,11 @@
     }
 
     updateClock();
-    updateSolarTime();
+    updateLocalTime();
     setInterval(() => {
       if (document.hidden) return;
       updateClock();
-      updateSolarTime();
+      updateLocalTime();
     }, 1000);
 
     // ---------- 城市列表 ----------
