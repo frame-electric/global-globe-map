@@ -1198,6 +1198,9 @@
     let countriesLoading = false;
     const selectedCountries = new Set();
 
+    // 勾选中国时一并高亮的地区（110m 数据里台湾是独立要素，港澳无独立要素）
+    const CHINA_ASSOCIATED = new Set(['CN-TW', 'TW', 'HK', 'MO', 'CN-HK', 'CN-MO']);
+
     let regionNames = null;
     try {
       regionNames = new Intl.DisplayNames(['zh'], { type: 'region' });
@@ -1249,7 +1252,12 @@
       countryBtn.textContent = selectedCountries.size ? `高亮国家 · ${selectedCountries.size}` : '高亮国家';
       const source = map.getSource('hl-country');
       if (!source) return;
-      const features = (countries || []).filter((f) => selectedCountries.has(f.properties.ISO_A2));
+      const includeChina = selectedCountries.has('CN');
+      const features = (countries || []).filter((f) => {
+        const code = f.properties.ISO_A2;
+        if (selectedCountries.has(code)) return true;
+        return includeChina && CHINA_ASSOCIATED.has(code);
+      });
       source.setData({ type: 'FeatureCollection', features });
     }
 
@@ -1288,6 +1296,7 @@
         .filter((f) => {
           const p = f.properties;
           if (!p.ISO_A2 || p.ISO_A2 === '-99') return false;
+          if (CHINA_ASSOCIATED.has(p.ISO_A2)) return false;
           if (!kw) return true;
           return countryLabel(p).toLowerCase().includes(kw)
             || (p.NAME_ZH || '').toLowerCase().includes(kw)
