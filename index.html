@@ -125,6 +125,23 @@
   .city .name { font-size: 13px; display: block; }
   .city .coord { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+  .list-sep {
+    padding: 10px 10px 4px; font-size: 10.5px; letter-spacing: 0.14em; color: #63758d;
+  }
+  .city.place .dot { background: #7fd3a8; box-shadow: 0 0 8px rgba(127, 211, 168, 0.7); }
+
+  .maplibregl-popup-content {
+    background: rgba(10, 22, 38, 0.96); color: #dbe8f7;
+    border: 1px solid rgba(120, 180, 255, 0.22); border-radius: 10px;
+    padding: 10px 12px; font-size: 12px; line-height: 1.55;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .maplibregl-popup-tip {
+    border-top-color: rgba(10, 22, 38, 0.96); border-bottom-color: rgba(10, 22, 38, 0.96);
+    border-left-color: rgba(10, 22, 38, 0.96); border-right-color: rgba(10, 22, 38, 0.96);
+  }
+  .maplibregl-popup-close-button { color: #8ba0b8; font-size: 16px; padding: 2px 7px; }
+
   .panel-foot { border-top: 1px solid var(--line); padding: 10px 14px 14px; }
 
   .switch {
@@ -258,7 +275,7 @@
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
       </svg>
-      <input id="search" type="text" placeholder="搜索城市 / 国家" autocomplete="off" />
+      <input id="search" type="text" placeholder="搜索城市 / 地点 / 国家" autocomplete="off" />
     </label>
     <div class="city-list" id="cityList"></div>
     <div class="panel-foot">
@@ -285,7 +302,8 @@
   <div class="attribution">
     数据 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 贡献者 ·
     <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ·
-    <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre</a>
+    <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre</a> ·
+    搜索 <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a>
   </div>
 
   <div class="loader" id="loader">
@@ -901,7 +919,36 @@
       updateLocalTime();
     }, 1000);
 
-    // ---------- 城市列表 ----------
+    // ---------- 城市 / 地点搜索 ----------
+    const PLACE_TYPES = {
+      house: '建筑', street: '街道', locality: '地名', district: '区',
+      city: '城市', county: '县', state: '省/州', country: '国家',
+      region: '地区', other: '地点'
+    };
+    const OSM_LABELS = {
+      lake: '湖泊', river: '河流', peak: '山峰', attraction: '景点',
+      museum: '博物馆', station: '车站', airport: '机场', university: '大学',
+      park: '公园', beach: '海滩', hospital: '医院', supermarket: '超市'
+    };
+    const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+
+    let remoteQuery = '';
+    let remoteItems = [];
+    let remoteLoading = false;
+    let remoteError = false;
+    let remoteTimer = 0;
+    let remoteAbort = null;
+    let placePopup = null;
+
+    function appendNote(text) {
+      const note = document.createElement('div');
+      note.style.cssText = 'padding:16px 12px;font-size:12px;color:#6c7f96;text-align:center;';
+      note.textContent = text;
+      listEl.appendChild(note);
+    }
+
     function renderCityList(filter = '') {
       const kw = filter.trim().toLowerCase();
       const items = CITIES.filter((c) =>
@@ -909,13 +956,6 @@
       );
 
       listEl.innerHTML = '';
-      if (!items.length) {
-        const empty = document.createElement('div');
-        empty.style.cssText = 'padding:18px 12px;font-size:12px;color:#6c7f96;text-align:center;';
-        empty.textContent = '未找到匹配的城市';
-        listEl.appendChild(empty);
-        return;
-      }
 
       for (const city of items) {
         const btn = document.createElement('button');
@@ -935,7 +975,124 @@
         });
         listEl.appendChild(btn);
       }
+
+      const showRemote = !!kw && remoteQuery === kw;
+      if (showRemote && remoteLoading) {
+        appendNote('正在搜索具体地点…');
+      } else if (showRemote && remoteError) {
+        appendNote('地点搜索暂不可用，仅显示城市结果');
+      } else if (showRemote && remoteItems.length) {
+        const sep = document.createElement('div');
+        sep.className = 'list-sep';
+        sep.textContent = '具体地点';
+        listEl.appendChild(sep);
+
+        for (const place of remoteItems) {
+          const btn = document.createElement('button');
+          btn.className = 'city place';
+          btn.innerHTML = `
+            <span class="dot"></span>
+            <span class="meta">
+              <span class="name">${escapeHtml(place.name)}</span>
+              <span class="coord">${escapeHtml(place.type)}${place.label ? ' · ' + escapeHtml(place.label) : ''}</span>
+            </span>`;
+          btn.addEventListener('click', () => {
+            flyToPlace(place);
+            if (window.innerWidth <= 860) panelEl.classList.remove('open');
+          });
+          listEl.appendChild(btn);
+        }
+      }
+
+      if (!items.length && !(showRemote && (remoteItems.length || remoteLoading))) {
+        appendNote('未找到匹配的城市或地点');
+      }
+
       markActive(currentCity);
+    }
+
+    function schedulePlaceSearch(raw) {
+      const q = raw.trim();
+      clearTimeout(remoteTimer);
+      if (remoteAbort) {
+        remoteAbort.abort();
+        remoteAbort = null;
+      }
+
+      if (!q) {
+        remoteQuery = '';
+        remoteItems = [];
+        remoteLoading = false;
+        remoteError = false;
+        renderCityList('');
+        return;
+      }
+
+      remoteQuery = q.toLowerCase();
+      remoteItems = [];
+      remoteLoading = true;
+      remoteError = false;
+      renderCityList(searchEl.value);
+
+      remoteTimer = setTimeout(async () => {
+        const controller = new AbortController();
+        remoteAbort = controller;
+        try {
+          const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6`;
+          const res = await fetch(url, { signal: controller.signal });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (remoteQuery !== q.toLowerCase()) return;
+          const seen = new Set();
+          remoteItems = (data.features || []).filter((f) => {
+            const p = f.properties || {};
+            const key = p.osm_type && p.osm_id
+              ? `${p.osm_type}${p.osm_id}`
+              : `${p.name || ''}@${(f.geometry.coordinates || []).join(',')}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          }).map((f) => {
+            const p = f.properties || {};
+            const parts = [...new Set([p.district, p.city, p.county, p.state, p.country].filter(Boolean))];
+            return {
+              name: p.name || p.street || p.city || '未命名地点',
+              type: (p.osm_value && OSM_LABELS[p.osm_value]) || PLACE_TYPES[p.type] || '地点',
+              label: parts.join(' · '),
+              coordinates: f.geometry.coordinates,
+              extent: p.extent
+            };
+          });
+          remoteLoading = false;
+        } catch (err) {
+          if (err.name === 'AbortError') return;
+          remoteLoading = false;
+          remoteError = true;
+        } finally {
+          if (remoteQuery === q.toLowerCase()) renderCityList(searchEl.value);
+        }
+      }, 380);
+    }
+
+    function flyToPlace(place) {
+      spinHoldUntil = performance.now() + 4000;
+      const [lon, lat] = place.coordinates;
+
+      if (place.extent && place.extent.length === 4) {
+        const [w, n, e, s] = place.extent;
+        map.fitBounds([[w, s], [e, n]], { padding: 90, duration: 1400, maxZoom: 15 });
+      } else {
+        map.flyTo({ center: [lon, lat], zoom: 14, speed: 1.2, curve: 1.4, essential: true });
+      }
+
+      if (placePopup) placePopup.remove();
+      placePopup = new maplibregl.Popup({ offset: 12, maxWidth: '260px', closeButton: true })
+        .setLngLat([lon, lat])
+        .setHTML(
+          `<b>${escapeHtml(place.name)}</b><br>` +
+          `<span style="color:#8ba0b8;font-size:11px">${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}</span>`
+        )
+        .addTo(map);
     }
 
     function markActive(name) {
@@ -956,7 +1113,10 @@
       });
     }
 
-    searchEl.addEventListener('input', () => renderCityList(searchEl.value));
+    searchEl.addEventListener('input', () => {
+      renderCityList(searchEl.value);
+      schedulePlaceSearch(searchEl.value);
+    });
     renderCityList();
 
     // ---------- 控件 ----------
