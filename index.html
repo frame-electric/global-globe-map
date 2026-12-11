@@ -262,6 +262,7 @@
       <label class="switch">经纬网<input type="checkbox" id="toggleGrid" /><span class="track"></span></label>
       <label class="switch">地名标注<input type="checkbox" id="toggleLabels" checked /><span class="track"></span></label>
       <label class="switch">城市标记<input type="checkbox" id="toggleMarkers" checked /><span class="track"></span></label>
+      <label class="switch">昼夜日照<input type="checkbox" id="toggleSun" checked /><span class="track"></span></label>
       <button class="reset" id="reset">重置视角</button>
     </div>
   </aside>
@@ -412,6 +413,7 @@
       }
 
       addGraticule();
+      addSunLayers();
       addCities();
       applyToggleStates();
     });
@@ -503,10 +505,157 @@
       }
     }
 
+    // ---------- 太阳直射点与昼夜分界 ----------
+    const DEG = Math.PI / 180;
+
+    function normalizeLon(lon) {
+      return ((lon + 540) % 360) - 180;
+    }
+
+    function subsolarPoint(date) {
+      const n = (date.getTime() - Date.UTC(2000, 0, 1, 12)) / 86400000;
+      const g = (357.528 + 0.9856003 * n) * DEG;
+      const lambda = (280.460 + 0.9856474 * n + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * DEG;
+      const eps = (23.439 - 0.0000004 * n) * DEG;
+      const lat = Math.asin(Math.sin(eps) * Math.sin(lambda)) / DEG;
+
+      const utcHours = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
+      const dayOfYear = Math.floor(
+        (Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - Date.UTC(date.getUTCFullYear(), 0, 1)) / 86400000
+      ) + 1;
+      const B = 2 * Math.PI * (dayOfYear - 81) / 364;
+      const eot = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);
+      const lon = normalizeLon(15 * (12 - utcHours) - eot / 4);
+      return { lat, lon };
+    }
+
+    function circleRing(centerLat, centerLon, radiusDeg, steps = 180) {
+      const r = radiusDeg * DEG;
+      const phi = centerLat * DEG;
+      const ring = [];
+      for (let i = 0; i <= steps; i++) {
+        const bearing = (i / steps) * Math.PI * 2;
+        const lat = Math.asin(Math.sin(phi) * Math.cos(r) + Math.cos(phi) * Math.sin(r) * Math.cos(bearing));
+        const lon = centerLon * DEG + Math.atan2(
+          Math.sin(bearing) * Math.sin(r) * Math.cos(phi),
+          Math.cos(r) - Math.sin(phi) * Math.sin(r)
+        );
+        ring.push([normalizeLon(lon / DEG), lat / DEG]);
+      }
+      return ring;
+    }
+
+    function plainLat(lat) {
+      return `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'}`;
+    }
+    function plainLon(lon) {
+      return `${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
+    }
+
+    function makeSunImage() {
+      const size = 128;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      g.addColorStop(0, 'rgba(255, 238, 190, 1)');
+      g.addColorStop(0.16, 'rgba(255, 216, 128, 0.95)');
+      g.addColorStop(0.36, 'rgba(255, 198, 96, 0.32)');
+      g.addColorStop(1, 'rgba(255, 190, 80, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return ctx.getImageData(0, 0, size, size);
+    }
+
+    function addSunLayers() {
+      map.addSource('night', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      map.addLayer({
+        id: 'night-shade',
+        type: 'fill',
+        source: 'night',
+        paint: {
+          'fill-color': '#04101f',
+          'fill-opacity': ['get', 'opacity'],
+          'fill-antialias': true
+        }
+      });
+
+      if (!map.hasImage('sun-glow')) map.addImage('sun-glow', makeSunImage(), { pixelRatio: 2 });
+
+      map.addSource('sun', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      map.addLayer({
+        id: 'sun-marker',
+        type: 'symbol',
+        source: 'sun',
+        layout: {
+          'icon-image': 'sun-glow',
+          'icon-size': 0.34,
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 11,
+          'text-offset': [0, 1.5],
+          'text-anchor': 'top',
+          'text-allow-overlap': true,
+          'text-ignore-placement': true
+        },
+        paint: {
+          'text-color': '#f0c987',
+          'text-halo-color': 'rgba(4, 10, 20, 0.92)',
+          'text-halo-width': 1.3
+        }
+      });
+
+      updateSun();
+      setInterval(() => {
+        if (!document.hidden) updateSun();
+      }, 60000);
+    }
+
+    function updateSun() {
+      const nightSource = map.getSource('night');
+      const sunSource = map.getSource('sun');
+      if (!nightSource || !sunSource) return;
+
+      const sun = subsolarPoint(new Date());
+      const nightLat = -sun.lat;
+      const nightLon = normalizeLon(sun.lon + 180);
+
+      // 自内向外叠加多层低透明度填充，模拟晨昏线的柔和过渡
+      const bands = [[93, 0.05], [91.5, 0.07], [90, 0.1], [88.5, 0.18], [87, 0.28]];
+      nightSource.setData({
+        type: 'FeatureCollection',
+        features: bands.map(([radius, opacity]) => ({
+          type: 'Feature',
+          properties: { opacity },
+          geometry: { type: 'Polygon', coordinates: [circleRing(nightLat, nightLon, radius)] }
+        }))
+      });
+
+      sunSource.setData({
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [sun.lon, sun.lat] },
+          properties: { label: `太阳直射点 ${plainLat(sun.lat)} ${plainLon(sun.lon)}` }
+        }]
+      });
+    }
+
     function applyToggleStates() {
       const labelsOn = document.getElementById('toggleLabels').checked;
       const citiesOn = document.getElementById('toggleMarkers').checked;
       const gridOn = document.getElementById('toggleGrid').checked;
+      const sunOn = document.getElementById('toggleSun').checked;
+      for (const id of ['night-shade', 'sun-marker']) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', sunOn ? 'visible' : 'none');
+      }
 
       if (map.getLayer('graticule-line')) {
         map.setLayoutProperty('graticule-line', 'visibility', gridOn ? 'visible' : 'none');
@@ -538,6 +687,7 @@
 
     function spinLoop(now) {
       requestAnimationFrame(spinLoop);
+      if (document.hidden) return;
       if (!autoRotate || interacting || !styleReady) return;
       if (now < spinHoldUntil) return;
       if (map.getZoom() > 4) return;
@@ -629,6 +779,10 @@
     document.getElementById('toggleGrid').addEventListener('change', applyToggleStates);
     document.getElementById('toggleLabels').addEventListener('change', applyToggleStates);
     document.getElementById('toggleMarkers').addEventListener('change', applyToggleStates);
+    document.getElementById('toggleSun').addEventListener('change', applyToggleStates);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) updateSun();
+    });
 
     document.getElementById('reset').addEventListener('click', () => {
       spinHoldUntil = performance.now() + 2500;
