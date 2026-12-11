@@ -803,10 +803,10 @@
     });
 
     function formatLat(lat) {
-      return `<b>${Math.abs(lat).toFixed(2)}°</b>${lat >= 0 ? 'N' : 'S'}`;
+      return `<b>${Math.abs(lat).toFixed(4)}°</b>${lat >= 0 ? 'N' : 'S'}`;
     }
     function formatLon(lng) {
-      return `<b>${Math.abs(lng).toFixed(2)}°</b>${lng >= 0 ? 'E' : 'W'}`;
+      return `<b>${Math.abs(lng).toFixed(4)}°</b>${lng >= 0 ? 'E' : 'W'}`;
     }
 
     // ---------- 城市列表 ----------
